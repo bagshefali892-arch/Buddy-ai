@@ -13,12 +13,25 @@ import {
   Square,
   Globe,
   Headphones,
+  Repeat,
+  FileCode2,
 } from 'lucide-react';
-import { DRIBBLING_MOVES, DribbleMove, PitchPoint } from '../data/dribblingMoves';
+import {
+  DRIBBLING_MOVES,
+  DribbleMove,
+  PitchPoint,
+  ScriptAudioCue,
+} from '../data/dribblingMoves';
 import { SUPPORTED_LANGUAGES, getLanguage } from '../data/languages';
 import { pitchAudio } from '../utils/pitchAudio';
 import { voicePlayer } from '../utils/voicePlayer';
+import {
+  loadSavedScripts,
+  saveScriptsToStorage,
+  serializeMoveToScript,
+} from '../utils/actionScript';
 import { CameraPreset, DribblingPitch3D } from './DribblingPitch3D';
+import { ActionScriptPanel, StudioTab } from './ActionScriptPanel';
 
 const SOUND_STORAGE_KEY = 'pitch-and-archive-sound-enabled';
 
@@ -26,6 +39,35 @@ function strikeIntensityForPhase(idx: number): 'soft' | 'snap' | 'firm' {
   if (idx === 0) return 'soft';
   if (idx === 3) return 'firm';
   return 'snap';
+}
+
+function triggerScriptAudioCue(cue: ScriptAudioCue | undefined, fallbackIdx: number): void {
+  if (cue === 'none') return;
+  if (cue === 'whistle-start') {
+    pitchAudio.playWhistle('start');
+    return;
+  }
+  if (cue === 'whistle-end') {
+    pitchAudio.playWhistle('end');
+    return;
+  }
+  if (cue === 'whistle-pip') {
+    pitchAudio.playWhistle('pip');
+    return;
+  }
+  if (cue === 'strike-soft') {
+    pitchAudio.playBallStrike('soft');
+    return;
+  }
+  if (cue === 'strike-snap') {
+    pitchAudio.playBallStrike('snap');
+    return;
+  }
+  if (cue === 'strike-firm') {
+    pitchAudio.playBallStrike('firm');
+    return;
+  }
+  pitchAudio.playBallStrike(strikeIntensityForPhase(fallbackIdx));
 }
 
 interface GeneratedDrillPlan {
@@ -50,10 +92,18 @@ interface TranslatedPhaseText {
   commonMistake: string;
 }
 
+export interface PendingScriptRequest {
+  prompt: string;
+  legendName?: string;
+  nonce: number;
+}
+
 interface DribblingLabProps {
   onAskCoach: (prompt: string) => void;
   languageCode: string;
   onLanguageChange: (code: string) => void;
+  pendingScriptRequest?: PendingScriptRequest | null;
+  onPendingScriptConsumed?: () => void;
 }
 
 function toPathD(points: PitchPoint[]): string {
@@ -74,8 +124,22 @@ export function DribblingLab({
   onAskCoach,
   languageCode,
   onLanguageChange,
+  pendingScriptRequest,
+  onPendingScriptConsumed,
 }: DribblingLabProps) {
+  const [savedScripts, setSavedScripts] = useState<DribbleMove[]>(() => loadSavedScripts());
   const [selectedId, setSelectedId] = useState<string>(DRIBBLING_MOVES[0].id);
+  const [activeMoveOverride, setActiveMoveOverride] = useState<DribbleMove | null>(null);
+  const [scriptText, setScriptText] = useState<string>(() =>
+    serializeMoveToScript(DRIBBLING_MOVES[0]),
+  );
+  const [studioTab, setStudioTab] = useState<StudioTab>('script');
+  const [loopEnabled, setLoopEnabled] = useState<boolean>(false);
+  const [autoCamera, setAutoCamera] = useState<boolean>(true);
+  const [scriptPrompt, setScriptPrompt] = useState<string>('');
+  const [scriptGenLoading, setScriptGenLoading] = useState<boolean>(false);
+  const [scriptGenError, setScriptGenError] = useState<string>('');
+
   const [phaseIdx, setPhaseIdx] = useState<number>(0);
   const [progress, setProgress] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -99,6 +163,7 @@ export function DribblingLab({
   const [translateError, setTranslateError] = useState<string>('');
   const [voiceLoading, setVoiceLoading] = useState<boolean>(false);
   const [voiceSpeaking, setVoiceSpeaking] = useState<boolean>(false);
+  const [voiceSpeakingKey, setVoiceSpeakingKey] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string>('');
   const [strikePulse, setStrikePulse] = useState<number>(0);
   const phaseIdxRef = useRef<number>(phaseIdx);
@@ -130,12 +195,23 @@ export function DribblingLab({
   const [drillError, setDrillError] = useState<string>('');
   const [drillPlan, setDrillPlan] = useState<GeneratedDrillPlan | null>(null);
 
-  const move: DribbleMove = useMemo(
-    () => DRIBBLING_MOVES.find((m) => m.id === selectedId) ?? DRIBBLING_MOVES[0],
-    [selectedId],
+  const allMoves = useMemo(
+    () => [...DRIBBLING_MOVES, ...savedScripts],
+    [savedScripts],
   );
 
-  const activePhase = move.phases[phaseIdx];
+  const baseMove: DribbleMove = useMemo(
+    () => allMoves.find((m) => m.id === selectedId) ?? DRIBBLING_MOVES[0],
+    [allMoves, selectedId],
+  );
+
+  const move: DribbleMove = activeMoveOverride ?? baseMove;
+  const safePhaseIdx = Math.min(phaseIdx, Math.max(0, move.phases.length - 1));
+  const activePhase = move.phases[safePhaseIdx] ?? move.phases[0];
+  const isSavedCustom = useMemo(
+    () => savedScripts.some((s) => s.id === move.id),
+    [savedScripts, move.id],
+  );
   const translationKey = `${languageCode}:${move.id}:${activePhase.index}`;
   const localized: TranslatedPhaseText =
     languageCode === 'en'
@@ -219,33 +295,159 @@ export function DribblingLab({
     activePhase.defenderTrigger,
   ]);
 
-  const speakCurrentPhase = async () => {
-    if (voiceSpeaking) {
+  const speakTextWithKey = async (text: string, key: string) => {
+    if (voiceSpeaking && voiceSpeakingKey === key) {
       voicePlayer.stop();
       setVoiceSpeaking(false);
+      setVoiceSpeakingKey(null);
       return;
     }
 
     setVoiceLoading(true);
     setVoiceError('');
     try {
-      const narration = `${localized.phaseTitle}. ${localized.cue}`;
-      await voicePlayer.speak(
-        narration,
-        languageCode,
-        `${move.id}-p${activePhase.index}`,
-        () => setVoiceSpeaking(false),
-      );
+      await voicePlayer.speak(text, languageCode, key, () => {
+        setVoiceSpeaking(false);
+        setVoiceSpeakingKey(null);
+      });
       setVoiceSpeaking(true);
+      setVoiceSpeakingKey(key);
     } catch (err) {
       setVoiceSpeaking(false);
+      setVoiceSpeakingKey(null);
       setVoiceError(err instanceof Error ? err.message : 'Voice playback unavailable.');
     } finally {
       setVoiceLoading(false);
     }
   };
 
+  const speakCurrentPhase = async () => {
+    const narration = `${localized.phaseTitle}. ${localized.cue}`;
+    await speakTextWithKey(narration, `${move.id}-p${activePhase.index}`);
+  };
+
+  const handleSaveScript = (targetMove: DribbleMove) => {
+    setSavedScripts((prev) => {
+      const exists = prev.some((s) => s.id === targetMove.id);
+      const next = exists
+        ? prev.map((s) => (s.id === targetMove.id ? targetMove : s))
+        : [targetMove, ...prev];
+      saveScriptsToStorage(next);
+      return next;
+    });
+    setSelectedId(targetMove.id);
+    setActiveMoveOverride(targetMove);
+    setScriptText(serializeMoveToScript(targetMove));
+  };
+
+  const handleDeleteSavedScript = () => {
+    const removeId = move.id;
+    setSavedScripts((prev) => {
+      const next = prev.filter((s) => s.id !== removeId);
+      saveScriptsToStorage(next);
+      return next;
+    });
+    const fallback = DRIBBLING_MOVES[0];
+    setSelectedId(fallback.id);
+    setActiveMoveOverride(null);
+    setScriptText(serializeMoveToScript(fallback));
+    setPhaseIdx(0);
+    setProgress(0);
+    setIsPlaying(false);
+  };
+
+  const handleApplyMove = (
+    nextMove: DribbleMove,
+    options?: { autoPlay?: boolean; save?: boolean },
+  ) => {
+    setActiveMoveOverride(nextMove);
+    setScriptText(serializeMoveToScript(nextMove));
+    if (typeof nextMove.defaultSpeed === 'number') {
+      setSpeed(nextMove.defaultSpeed);
+    }
+    if (options?.save) {
+      handleSaveScript(nextMove);
+    }
+    const clampedIdx = Math.min(phaseIdxRef.current, nextMove.phases.length - 1);
+    if (options?.autoPlay) {
+      phaseIdxRef.current = 0;
+      setPhaseIdx(0);
+      setProgress(0);
+      setIsPlaying(true);
+      if (autoCamera && nextMove.phases[0]?.camera) {
+        setCameraPreset(nextMove.phases[0].camera);
+      }
+      triggerScriptAudioCue(nextMove.phases[0]?.audioCue, 0);
+      setStrikePulse((p) => p + 1);
+    } else if (clampedIdx !== phaseIdxRef.current) {
+      phaseIdxRef.current = clampedIdx;
+      setPhaseIdx(clampedIdx);
+    }
+  };
+
+  const handleResetToOriginal = () => {
+    setActiveMoveOverride(null);
+    setScriptText(serializeMoveToScript(baseMove));
+    setPhaseIdx(0);
+    setProgress(0);
+    setIsPlaying(false);
+    pitchAudio.playResetCue();
+  };
+
+  const handleGenerateActionScript = async (promptOverride?: string, legendName?: string) => {
+    const finalPrompt = (promptOverride ?? scriptPrompt).trim();
+    if (!finalPrompt && !legendName) return;
+
+    setScriptGenLoading(true);
+    setScriptGenError('');
+    try {
+      const response = await fetch('/api/football/script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: finalPrompt,
+          legendName,
+          languageCode,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.move) {
+        throw new Error(data.error || 'Could not generate action script.');
+      }
+      const generated = data.move as DribbleMove;
+      handleSaveScript(generated);
+      setStudioTab('script');
+      setScriptPrompt('');
+      phaseIdxRef.current = 0;
+      setPhaseIdx(0);
+      setProgress(0);
+      if (autoCamera && generated.phases[0]?.camera) {
+        setCameraPreset(generated.phases[0].camera);
+      }
+      pitchAudio.playWhistle('start');
+      setStrikePulse((p) => p + 1);
+      setIsPlaying(true);
+    } catch (err) {
+      setScriptGenError(
+        err instanceof Error ? err.message : 'Unable to generate an action script right now.',
+      );
+    } finally {
+      setScriptGenLoading(false);
+    }
+  };
+
   useEffect(() => {
+    if (!pendingScriptRequest) return;
+    setScriptPrompt(pendingScriptRequest.prompt);
+    void handleGenerateActionScript(pendingScriptRequest.prompt, pendingScriptRequest.legendName);
+    onPendingScriptConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingScriptRequest?.nonce]);
+
+  const handleSelectPresetMove = (nextMove: DribbleMove) => {
+    setSelectedId(nextMove.id);
+    setActiveMoveOverride(null);
+    setScriptText(serializeMoveToScript(nextMove));
     setPhaseIdx(0);
     setProgress(0);
     setIsPlaying(false);
@@ -253,7 +455,9 @@ export function DribblingLab({
     setDrillError('');
     voicePlayer.stop();
     setVoiceSpeaking(false);
-  }, [selectedId]);
+    setVoiceSpeakingKey(null);
+    pitchAudio.playBallStrike('soft');
+  };
 
   useEffect(() => {
     if (!autoNarrate || !isPlaying || translating) return;
@@ -282,24 +486,38 @@ export function DribblingLab({
     if (!isPlaying) return;
     let rafId = 0;
     let lastTime = performance.now();
-    const phaseDurationMs = 1750 / speed;
-
     let progressAccum = 0;
 
     const tick = (now: number) => {
       const dt = now - lastTime;
       lastTime = now;
-      progressAccum += dt / phaseDurationMs;
+      const curr = phaseIdxRef.current;
+      const currPhase = move.phases[curr];
+      const beatMs = ((currPhase?.durationSec ?? 1.75) * 1000) / speed;
+      progressAccum += dt / Math.max(250, beatMs);
 
       if (progressAccum >= 1) {
         progressAccum = 0;
-        const curr = phaseIdxRef.current;
         if (curr < move.phases.length - 1) {
           const nextIdx = curr + 1;
           phaseIdxRef.current = nextIdx;
           setPhaseIdx(nextIdx);
           setProgress(0);
-          pitchAudio.playBallStrike(strikeIntensityForPhase(nextIdx));
+          const nextPhase = move.phases[nextIdx];
+          if (autoCamera && nextPhase?.camera) {
+            setCameraPreset(nextPhase.camera);
+          }
+          triggerScriptAudioCue(nextPhase?.audioCue, nextIdx);
+          setStrikePulse((p) => p + 1);
+        } else if (loopEnabled) {
+          phaseIdxRef.current = 0;
+          setPhaseIdx(0);
+          setProgress(0);
+          const firstPhase = move.phases[0];
+          if (autoCamera && firstPhase?.camera) {
+            setCameraPreset(firstPhase.camera);
+          }
+          triggerScriptAudioCue(firstPhase?.audioCue, 0);
           setStrikePulse((p) => p + 1);
         } else {
           setProgress(1);
@@ -315,7 +533,7 @@ export function DribblingLab({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, speed, move.phases.length]);
+  }, [isPlaying, speed, move.phases, loopEnabled, autoCamera]);
 
   const animPlayer = useMemo(() => {
     const start = activePhase.player;
@@ -337,19 +555,27 @@ export function DribblingLab({
 
   const handleReset = () => {
     setIsPlaying(false);
+    phaseIdxRef.current = 0;
     setPhaseIdx(0);
     setProgress(0);
+    if (autoCamera && move.phases[0]?.camera) {
+      setCameraPreset(move.phases[0].camera);
+    }
     pitchAudio.playResetCue();
   };
 
   const handleStepBack = () => {
     setIsPlaying(false);
     setProgress(0);
-    const next = Math.max(0, phaseIdx - 1);
-    if (next !== phaseIdx) {
+    const next = Math.max(0, safePhaseIdx - 1);
+    if (next !== safePhaseIdx) {
       phaseIdxRef.current = next;
       setPhaseIdx(next);
-      pitchAudio.playBallStrike(strikeIntensityForPhase(next));
+      const target = move.phases[next];
+      if (autoCamera && target?.camera) {
+        setCameraPreset(target.camera);
+      }
+      triggerScriptAudioCue(target?.audioCue, next);
       setStrikePulse((p) => p + 1);
     }
   };
@@ -357,23 +583,34 @@ export function DribblingLab({
   const handleStepForward = () => {
     setIsPlaying(false);
     setProgress(0);
-    const next = Math.min(move.phases.length - 1, phaseIdx + 1);
-    if (next !== phaseIdx) {
+    const next = Math.min(move.phases.length - 1, safePhaseIdx + 1);
+    if (next !== safePhaseIdx) {
       phaseIdxRef.current = next;
       setPhaseIdx(next);
-      pitchAudio.playBallStrike(strikeIntensityForPhase(next));
+      const target = move.phases[next];
+      if (autoCamera && target?.camera) {
+        setCameraPreset(target.camera);
+      }
+      triggerScriptAudioCue(target?.audioCue, next);
       setStrikePulse((p) => p + 1);
     }
   };
 
   const handlePlayToggle = () => {
     if (!isPlaying) {
-      if (phaseIdx === move.phases.length - 1 && progress >= 0.95) {
+      let startIdx = safePhaseIdx;
+      if (safePhaseIdx === move.phases.length - 1 && progress >= 0.95) {
+        startIdx = 0;
+        phaseIdxRef.current = 0;
         setPhaseIdx(0);
         setProgress(0);
       }
+      const startPhase = move.phases[startIdx];
+      if (autoCamera && startPhase?.camera) {
+        setCameraPreset(startPhase.camera);
+      }
       pitchAudio.playWhistle('start');
-      pitchAudio.playBallStrike('soft');
+      triggerScriptAudioCue(startPhase?.audioCue, startIdx);
       setStrikePulse((p) => p + 1);
     } else {
       pitchAudio.playWhistle('pip');
@@ -430,13 +667,13 @@ export function DribblingLab({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-end mb-10">
           <div className="lg:col-span-7">
             <p className="text-xs font-medium text-[#655F56] tracking-wide mb-2">
-              Interactive Technique Study · 01–06
+              Playable Action Script Studio · {allMoves.length} Sequences
             </p>
             <h2 className="font-display text-3xl lg:text-4xl font-semibold tracking-tight text-[#1C1A17] [text-wrap:balance]">
-              Dribbling Lab
+              Action Script Lab
             </h2>
             <p className="mt-3 text-[15px] text-[#4A453E] leading-relaxed max-w-[64ch]">
-              Step through six foundational and match-winning 1v1 techniques from a top-down tactical pitch view. Observe body lean, contact surface, and the exact moment the defender commits.
+              Run classic 1v1 dribbling moves as live executable action scripts—or write, edit, and generate your own custom plays with camera cuts, foot contacts, audio cues, and cinematic screenplay narration.
             </p>
           </div>
           <div className="lg:col-span-5">
@@ -451,23 +688,64 @@ export function DribblingLab({
           </div>
         </div>
 
-        {/* Technique Selector Tabs */}
+        {/* AI Action Script Generator Bar */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleGenerateActionScript();
+          }}
+          className="mb-6 p-3.5 sm:p-4 bg-white border border-[#DED8CC] rounded-xl flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+        >
+          <div className="flex items-center gap-2 text-xs font-medium text-[#14532D] shrink-0">
+            <FileCode2 className="w-4 h-4" aria-hidden="true" />
+            <span>New Action Script</span>
+          </div>
+          <label htmlFor="ai-script-prompt" className="sr-only">
+            Describe a football play to script
+          </label>
+          <input
+            id="ai-script-prompt"
+            type="text"
+            value={scriptPrompt}
+            onChange={(e) => setScriptPrompt(e.target.value)}
+            placeholder="Describe a play (e.g., Double step-over on the right wing, cut inside and accelerate past defender)…"
+            className="flex-1 px-3 py-2 text-sm bg-[#F8F6F1] border border-[#DED8CC] rounded-lg text-[#1C1A17] placeholder:text-[#8E877D] focus-visible:outline-2 focus-visible:outline-[#14532D]"
+          />
+          <button
+            type="submit"
+            disabled={scriptGenLoading || !scriptPrompt.trim()}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-[#14532D] text-white hover:bg-[#0F3F22] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {scriptGenLoading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Scripting…
+              </>
+            ) : (
+              'Generate script'
+            )}
+          </button>
+        </form>
+        {scriptGenError && (
+          <p className="mb-4 text-xs text-[#991B1B]" role="alert">
+            {scriptGenError}
+          </p>
+        )}
+
+        {/* Technique & Saved Script Selector Tabs */}
         <div
           className="flex items-center gap-1 p-1 bg-[#EFECE4] rounded-lg overflow-x-auto mb-8"
           role="tablist"
-          aria-label="Select dribbling move"
+          aria-label="Select football action script"
         >
-          {DRIBBLING_MOVES.map((item) => {
+          {allMoves.map((item) => {
             const active = item.id === move.id;
             return (
               <button
                 key={item.id}
                 role="tab"
                 aria-selected={active}
-                onClick={() => {
-                  setSelectedId(item.id);
-                  pitchAudio.playBallStrike('soft');
-                }}
+                onClick={() => handleSelectPresetMove(item)}
                 className={`px-4 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D] ${
                   active
                     ? 'bg-white text-[#1C1A17] shadow-xs'
@@ -828,7 +1106,7 @@ export function DribblingLab({
                     <span>{activeLang.nativeName}</span>
                     <span aria-hidden="true">·</span>
                     <span>
-                      0{activePhase.index}/04 · {localized.phaseTitle}
+                      0{activePhase.index}/0{move.phases.length} · {localized.phaseTitle}
                     </span>
                     {translating && (
                       <span className="inline-flex items-center gap-1 text-[#F6E08D]">
@@ -941,7 +1219,7 @@ export function DribblingLab({
                 <button
                   type="button"
                   onClick={handleStepForward}
-                  disabled={phaseIdx === move.phases.length - 1}
+                  disabled={safePhaseIdx === move.phases.length - 1}
                   aria-label="Next phase"
                   className="p-2 rounded-lg border border-[#DED8CC] text-[#1C1A17] hover:bg-[#EFECE4] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
@@ -955,9 +1233,32 @@ export function DribblingLab({
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setLoopEnabled((v) => !v)}
+                  aria-pressed={loopEnabled}
+                  aria-label="Toggle loop playback"
+                  title="Loop action script"
+                  className={`p-2 rounded-lg border transition-colors cursor-pointer ${
+                    loopEnabled
+                      ? 'border-[#14532D] bg-[#14532D]/[0.08] text-[#14532D]'
+                      : 'border-[#DED8CC] text-[#655F56] hover:bg-[#EFECE4]'
+                  }`}
+                >
+                  <Repeat className="w-4 h-4" />
+                </button>
               </div>
 
-              <div className="flex items-center gap-3 text-xs text-[#4A453E]">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[#4A453E]">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={autoCamera}
+                    onChange={(e) => setAutoCamera(e.target.checked)}
+                    className="accent-[#14532D] w-3.5 h-3.5"
+                  />
+                  Auto-camera
+                </label>
                 <label htmlFor="speed-slider" className="whitespace-nowrap">
                   Speed: <span className="font-mono tabular-nums font-medium">{speed.toFixed(1)}×</span>
                 </label>
@@ -974,20 +1275,24 @@ export function DribblingLab({
               </div>
             </div>
 
-            {/* 4-Phase Timeline Strip */}
+            {/* Beat Timeline Strip */}
             <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-2 pt-4 border-t border-[#EFECE4]">
               {move.phases.map((p, idx) => {
-                const isActive = idx === phaseIdx;
+                const isActive = idx === safePhaseIdx;
                 return (
                   <button
-                    key={p.index}
+                    key={`${p.index}-${idx}`}
                     type="button"
                     onClick={() => {
                       setIsPlaying(false);
                       setProgress(0);
+                      phaseIdxRef.current = idx;
                       setPhaseIdx(idx);
-                      pitchAudio.playBallStrike(strikeIntensityForPhase(idx));
-                      setStrikePulse((p) => p + 1);
+                      if (autoCamera && p.camera) {
+                        setCameraPreset(p.camera);
+                      }
+                      triggerScriptAudioCue(p.audioCue, idx);
+                      setStrikePulse((prev) => prev + 1);
                     }}
                     className={`text-left px-3 py-2.5 rounded-lg border transition-colors cursor-pointer ${
                       isActive
@@ -1005,11 +1310,41 @@ export function DribblingLab({
             </div>
           </div>
 
-          {/* Right Zone: Phase Guide & AI Custom Drill Generator */}
+          {/* Right Zone: Executable Action Script Panel, Phase Guide & Custom Drill */}
           <div className="lg:col-span-5 space-y-6">
+            <ActionScriptPanel
+              move={move}
+              activePhaseIdx={safePhaseIdx}
+              scriptText={scriptText}
+              onScriptTextChange={setScriptText}
+              activeTab={studioTab}
+              onTabChange={setStudioTab}
+              onApplyMove={handleApplyMove}
+              onSelectBeat={(idx) => {
+                setIsPlaying(false);
+                setProgress(0);
+                phaseIdxRef.current = idx;
+                setPhaseIdx(idx);
+                const target = move.phases[idx];
+                if (autoCamera && target?.camera) {
+                  setCameraPreset(target.camera);
+                }
+                triggerScriptAudioCue(target?.audioCue, idx);
+                setStrikePulse((p) => p + 1);
+              }}
+              onResetToOriginal={handleResetToOriginal}
+              onSaveScript={handleSaveScript}
+              onSpeakText={(text, key) => void speakTextWithKey(text, key)}
+              voiceLoading={voiceLoading}
+              voiceSpeakingKey={voiceSpeakingKey}
+              voiceError={voiceError}
+              isSavedCustom={isSavedCustom}
+              onDeleteSavedScript={isSavedCustom ? handleDeleteSavedScript : undefined}
+            />
+
             <div className="pb-6 border-b border-[#DED8CC]" dir={activeLang.dir}>
               <p className="font-mono text-xs text-[#655F56] tabular-nums" dir="ltr">
-                Phase 0{activePhase.index} of 04 · {activePhase.timing} · {activeLang.name}
+                Beat 0{activePhase.index} of 0{move.phases.length} · {activePhase.timing} · {activeLang.name}
               </p>
               <h3 className="font-display text-2xl font-semibold text-[#1C1A17] mt-1">
                 {localized.phaseTitle}

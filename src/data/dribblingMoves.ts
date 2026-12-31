@@ -3,6 +3,16 @@ export interface PitchPoint {
   y: number;
 }
 
+export type ScriptCameraAngle = 'broadcast' | 'overhead' | 'ground';
+export type ScriptAudioCue =
+  | 'whistle-start'
+  | 'whistle-end'
+  | 'whistle-pip'
+  | 'strike-soft'
+  | 'strike-snap'
+  | 'strike-firm'
+  | 'none';
+
 export interface DribblePhase {
   index: number;
   title: string;
@@ -19,6 +29,9 @@ export interface DribblePhase {
   defenderPath: PitchPoint[];
   contactMarker: PitchPoint;
   footLabel: 'L' | 'R';
+  durationSec?: number;
+  camera?: ScriptCameraAngle;
+  audioCue?: ScriptAudioCue;
 }
 
 export interface DribbleMove {
@@ -30,6 +43,8 @@ export interface DribbleMove {
   summary: string;
   commonMistake: string;
   drillRecommendation: string;
+  defaultSpeed?: number;
+  isCustom?: boolean;
   phases: DribblePhase[];
 }
 

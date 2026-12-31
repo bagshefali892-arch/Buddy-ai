@@ -298,6 +298,317 @@ Make every drill concrete with exact sets/reps, yardage, foot contact surface, a
     }
   });
 
+  app.post('/api/football/script', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        prompt?: unknown;
+        legendName?: unknown;
+        languageCode?: unknown;
+      };
+
+      const userPrompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      const legendName = typeof body.legendName === 'string' ? body.legendName.trim().slice(0, 80) : '';
+      if (!userPrompt && !legendName) {
+        res.status(400).json({ error: 'Describe the football move or play you want to script.' });
+        return;
+      }
+
+      const langKey =
+        typeof body.languageCode === 'string' && LANGUAGE_INFO[body.languageCode]
+          ? body.languageCode
+          : 'en';
+      const langMeta = LANGUAGE_INFO[langKey];
+      const langNote =
+        langKey !== 'en'
+          ? ` Write titles, cues, summary, commonMistake, and drillRecommendation in natural ${langMeta.name} (keep football proper nouns recognizable).`
+          : '';
+
+      const scriptPrompt = legendName
+        ? `Create a cinematic, technically accurate 4-beat executable football action script inspired by the iconic dribbling style of ${legendName}.${userPrompt ? ` Specific focus: ${userPrompt}` : ''}`
+        : `Create a technically accurate 4-to-5-beat executable football action script for this request: "${userPrompt.slice(0, 600)}".`;
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `${scriptPrompt}
+
+Coordinate system rules (CRITICAL):
+- Top-down pitch grid is width 560 (x: 0 left to 560 right) and height 340 (y: 0 top to 340 bottom).
+- Attacking direction is LEFT to RIGHT (attacker starts around x: 110–170, y: 120–220; exits around x: 370–480).
+- Defender usually sits between x: 270–350, y: 120–220 and reacts realistically to the feint.
+- Ball stays close to the attacker during dribbling (15–45 units ahead/beside) and accelerates cleanly past the defender on the exit beat.
+- Keep all x within [30, 520] and all y within [40, 300].
+- Each beat must chain smoothly from the previous beat's end coordinates.${langNote}`,
+        system_instruction:
+          'You are a UEFA Pro-licensed football choreographer and action-script director. Output realistic, physically grounded dribbling sequences with smooth coordinates, authentic foot surfaces, body lean cues, camera cuts, and audio cues.',
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Short punchy move/play title.' },
+              signatureOf: { type: 'string', description: 'Player(s) or style inspiration.' },
+              difficulty: { type: 'string', enum: ['Foundational', 'Intermediate', 'Advanced'] },
+              primarySpace: { type: 'string', description: 'Pitch zone description.' },
+              summary: { type: 'string', description: '1-2 sentence overview.' },
+              commonMistake: { type: 'string' },
+              drillRecommendation: { type: 'string' },
+              defaultSpeed: { type: 'number', description: 'Between 0.75 and 1.25.' },
+              phases: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    durationSec: { type: 'number', description: 'Between 0.9 and 2.6.' },
+                    footLabel: { type: 'string', enum: ['L', 'R'] },
+                    camera: { type: 'string', enum: ['broadcast', 'overhead', 'ground'] },
+                    audioCue: {
+                      type: 'string',
+                      enum: [
+                        'whistle-start',
+                        'whistle-end',
+                        'whistle-pip',
+                        'strike-soft',
+                        'strike-snap',
+                        'strike-firm',
+                        'none',
+                      ],
+                    },
+                    footSurface: { type: 'string' },
+                    bodyLean: { type: 'string' },
+                    defenderTrigger: { type: 'string' },
+                    cue: { type: 'string', description: 'Crisp spoken coaching/screenplay line.' },
+                    playerStartX: { type: 'number' },
+                    playerStartY: { type: 'number' },
+                    playerEndX: { type: 'number' },
+                    playerEndY: { type: 'number' },
+                    ballStartX: { type: 'number' },
+                    ballStartY: { type: 'number' },
+                    ballEndX: { type: 'number' },
+                    ballEndY: { type: 'number' },
+                    defenderStartX: { type: 'number' },
+                    defenderStartY: { type: 'number' },
+                    defenderEndX: { type: 'number' },
+                    defenderEndY: { type: 'number' },
+                  },
+                  required: [
+                    'title',
+                    'durationSec',
+                    'footLabel',
+                    'camera',
+                    'audioCue',
+                    'footSurface',
+                    'bodyLean',
+                    'defenderTrigger',
+                    'cue',
+                    'playerStartX',
+                    'playerStartY',
+                    'playerEndX',
+                    'playerEndY',
+                    'ballStartX',
+                    'ballStartY',
+                    'ballEndX',
+                    'ballEndY',
+                    'defenderStartX',
+                    'defenderStartY',
+                    'defenderEndX',
+                    'defenderEndY',
+                  ],
+                },
+              },
+            },
+            required: [
+              'name',
+              'signatureOf',
+              'difficulty',
+              'primarySpace',
+              'summary',
+              'commonMistake',
+              'drillRecommendation',
+              'phases',
+            ],
+          },
+        },
+      });
+
+      const rawJson = (interaction.output_text ?? '').trim();
+      if (!rawJson) {
+        res.status(502).json({ error: 'Could not generate an action script. Please try again.' });
+        return;
+      }
+
+      const raw = JSON.parse(rawJson) as {
+        name?: string;
+        signatureOf?: string;
+        difficulty?: string;
+        primarySpace?: string;
+        summary?: string;
+        commonMistake?: string;
+        drillRecommendation?: string;
+        defaultSpeed?: number;
+        phases?: Array<Record<string, unknown>>;
+      };
+
+      const clamp = (v: unknown, min: number, max: number, fallback: number): number => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.round(Math.max(min, Math.min(max, n)));
+      };
+
+      const rawPhases = Array.isArray(raw.phases) ? raw.phases.slice(0, 6) : [];
+      if (rawPhases.length === 0) {
+        res.status(502).json({ error: 'Generated script contained no action beats.' });
+        return;
+      }
+
+      let cursor = 0;
+      const phases = rawPhases.map((p, idx) => {
+        const durNum = Number(p.durationSec);
+        const durationSec = Number.isFinite(durNum)
+          ? Math.max(0.75, Math.min(3.5, Number(durNum.toFixed(2))))
+          : 1.75;
+        const start = cursor;
+        const end = cursor + durationSec;
+        cursor = end;
+
+        const px0 = clamp(p.playerStartX, 30, 520, 140 + idx * 70);
+        const py0 = clamp(p.playerStartY, 40, 300, 170);
+        const px1 = clamp(p.playerEndX, 30, 520, px0 + 60);
+        const py1 = clamp(p.playerEndY, 40, 300, py0);
+
+        const bx0 = clamp(p.ballStartX, 30, 520, px0 + 26);
+        const by0 = clamp(p.ballStartY, 40, 300, py0);
+        const bx1 = clamp(p.ballEndX, 30, 520, px1 + 26);
+        const by1 = clamp(p.ballEndY, 40, 300, py1);
+
+        const dx0 = clamp(p.defenderStartX, 30, 520, 320);
+        const dy0 = clamp(p.defenderStartY, 40, 300, 170);
+        const dx1 = clamp(p.defenderEndX, 30, 520, 305);
+        const dy1 = clamp(p.defenderEndY, 40, 300, 176);
+
+        const footLabel = p.footLabel === 'L' ? 'L' : 'R';
+        const camera =
+          p.camera === 'overhead' || p.camera === 'ground' || p.camera === 'broadcast'
+            ? p.camera
+            : 'broadcast';
+        const allowedAudios = new Set([
+          'whistle-start',
+          'whistle-end',
+          'whistle-pip',
+          'strike-soft',
+          'strike-snap',
+          'strike-firm',
+          'none',
+        ]);
+        const audioCue =
+          typeof p.audioCue === 'string' && allowedAudios.has(p.audioCue)
+            ? p.audioCue
+            : idx === 0
+              ? 'strike-soft'
+              : 'strike-snap';
+
+        return {
+          index: idx + 1,
+          title: typeof p.title === 'string' && p.title.trim() ? p.title.trim().slice(0, 60) : `Beat ${idx + 1}`,
+          timing: `${start.toFixed(2)} – ${end.toFixed(2)}s`,
+          durationSec,
+          footLabel,
+          camera,
+          audioCue,
+          footSurface:
+            typeof p.footSurface === 'string' && p.footSurface.trim()
+              ? p.footSurface.trim().slice(0, 60)
+              : 'Inside foot',
+          bodyLean:
+            typeof p.bodyLean === 'string' && p.bodyLean.trim()
+              ? p.bodyLean.trim().slice(0, 80)
+              : 'Balanced low stance',
+          defenderTrigger:
+            typeof p.defenderTrigger === 'string' && p.defenderTrigger.trim()
+              ? p.defenderTrigger.trim().slice(0, 80)
+              : 'Defender squares hips',
+          cue:
+            typeof p.cue === 'string' && p.cue.trim()
+              ? p.cue.trim().slice(0, 260)
+              : 'Keep close control and accelerate into space.',
+          player: { x: px0, y: py0 },
+          ball: { x: bx0, y: by0 },
+          defender: { x: dx0, y: dy0 },
+          playerPath: [
+            { x: px0, y: py0 },
+            { x: px1, y: py1 },
+          ],
+          ballPath: [
+            { x: bx0, y: by0 },
+            { x: bx1, y: by1 },
+          ],
+          defenderPath: [
+            { x: dx0, y: dy0 },
+            { x: dx1, y: dy1 },
+          ],
+          contactMarker: {
+            x: Math.round((bx0 + bx1) / 2),
+            y: Math.round((by0 + by1) / 2),
+          },
+        };
+      });
+
+      const allowedLevels = new Set(['Foundational', 'Intermediate', 'Advanced']);
+      const difficulty =
+        typeof raw.difficulty === 'string' && allowedLevels.has(raw.difficulty)
+          ? raw.difficulty
+          : 'Intermediate';
+
+      const speedNum = Number(raw.defaultSpeed);
+      const defaultSpeed = Number.isFinite(speedNum)
+        ? Math.max(0.5, Math.min(2.0, Number(speedNum.toFixed(2))))
+        : 1.0;
+
+      const safeName =
+        typeof raw.name === 'string' && raw.name.trim()
+          ? raw.name.trim().slice(0, 64)
+          : legendName
+            ? `${legendName} Signature Sequence`
+            : 'Custom Action Script';
+
+      const move = {
+        id: `ai-${Date.now().toString(36)}`,
+        name: safeName,
+        signatureOf:
+          typeof raw.signatureOf === 'string' && raw.signatureOf.trim()
+            ? raw.signatureOf.trim().slice(0, 80)
+            : legendName || 'AI Choreography',
+        difficulty,
+        primarySpace:
+          typeof raw.primarySpace === 'string' && raw.primarySpace.trim()
+            ? raw.primarySpace.trim().slice(0, 80)
+            : '1v1 attacking channel',
+        summary:
+          typeof raw.summary === 'string' && raw.summary.trim()
+            ? raw.summary.trim().slice(0, 260)
+            : `Executable football action script generated for ${safeName}.`,
+        commonMistake:
+          typeof raw.commonMistake === 'string' && raw.commonMistake.trim()
+            ? raw.commonMistake.trim().slice(0, 200)
+            : 'Rushing the final touch before the defender shifts weight.',
+        drillRecommendation:
+          typeof raw.drillRecommendation === 'string' && raw.drillRecommendation.trim()
+            ? raw.drillRecommendation.trim().slice(0, 220)
+            : 'Practice at half speed for 5 reps per side before speeding up.',
+        defaultSpeed,
+        isCustom: true,
+        phases,
+      };
+
+      res.json({ move });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
   app.post('/api/football/translate', async (req: Request, res: Response) => {
     try {
       const body = req.body as {

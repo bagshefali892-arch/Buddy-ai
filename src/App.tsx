@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { DribblingLab } from './components/DribblingLab';
+import { DribblingLab, PendingScriptRequest } from './components/DribblingLab';
 import { LegendsArchive } from './components/LegendsArchive';
 import { AiAssistantSection, AssistantMode } from './components/AiAssistantSection';
 
@@ -23,6 +23,7 @@ export default function App() {
     mode: AssistantMode;
     nonce: number;
   } | null>(null);
+  const [pendingScript, setPendingScript] = useState<PendingScriptRequest | null>(null);
 
   useEffect(() => {
     try {
@@ -35,6 +36,16 @@ export default function App() {
   const jumpToAssistant = (text: string, mode: AssistantMode) => {
     setPendingPrompt({ text, mode, nonce: Date.now() });
     const el = document.getElementById('ai-coach');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const jumpToScript = (legendName: string, signatureSkill: string) => {
+    setPendingScript({
+      legendName,
+      prompt: `Recreate ${legendName}'s signature move (${signatureSkill}) in 4 crisp beats with camera cuts and audio cues.`,
+      nonce: Date.now(),
+    });
+    const el = document.getElementById('dribbling-lab');
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -64,7 +75,7 @@ export default function App() {
               href="#dribbling-lab"
               className="hover:text-[#14532D] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Dribbling Lab
+              Action Scripts
             </a>
             <a
               href="#legends"
@@ -102,20 +113,20 @@ export default function App() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
               <div className="lg:col-span-6 flex flex-col justify-center">
                 <p className="text-xs font-medium text-[#655F56] tracking-wide mb-4">
-                  Football Technique &amp; Historical Monograph
+                  Playable Football Action Scripts &amp; Historical Monograph
                 </p>
                 <h1 className="font-display text-[clamp(2.25rem,4.2vw,3.5rem)] leading-[1.08] font-semibold tracking-tight text-[#1C1A17] [text-wrap:balance]">
-                  Master the craft of dribbling. Remember the legends who shaped the game.
+                  Script the game in motion. Honor the legends who wrote it.
                 </h1>
                 <p className="mt-5 text-[16px] text-[#4A453E] leading-relaxed max-w-[54ch]">
-                  Study step-by-step 1v1 footwork on an interactive pitch, explore dignified dossiers on football’s immortals and how they passed away, and ask our AI coach or historian anything.
+                  Write, edit, and run live football action scripts on an interactive 3D pitch—complete with timed beats, camera cuts, sound cues, and screenplay narration—alongside dossiers on football’s immortals.
                 </p>
                 <div className="mt-8 flex flex-wrap items-center gap-4">
                   <a
                     href="#dribbling-lab"
                     className="px-5 py-2.5 text-sm font-medium rounded-lg bg-[#14532D] text-white hover:bg-[#0F3F22] transition-colors whitespace-nowrap"
                   >
-                    Open Dribbling Lab
+                    Open Action Script Lab
                   </a>
                   <a
                     href="#legends"
@@ -147,7 +158,7 @@ export default function App() {
             <div className="mt-14 pt-8 border-t border-[#DED8CC] grid grid-cols-2 lg:grid-cols-4 gap-8">
               <div>
                 <p className="font-mono text-2xl font-medium text-[#1C1A17] tabular-nums">6</p>
-                <p className="text-xs text-[#655F56] mt-1">Animated dribbling sequences</p>
+                <p className="text-xs text-[#655F56] mt-1">Playable action scripts</p>
               </div>
               <div>
                 <p className="font-mono text-2xl font-medium text-[#1C1A17] tabular-nums">12</p>
@@ -167,16 +178,19 @@ export default function App() {
           </div>
         </section>
 
-        {/* Interactive Dribbling Lab */}
+        {/* Interactive Action Script Lab */}
         <DribblingLab
           onAskCoach={(prompt) => jumpToAssistant(prompt, 'coach')}
           languageCode={languageCode}
           onLanguageChange={setLanguageCode}
+          pendingScriptRequest={pendingScript}
+          onPendingScriptConsumed={() => setPendingScript(null)}
         />
 
         {/* Football Legends & Memorials Archive */}
         <LegendsArchive
           onAskHistorian={(prompt) => jumpToAssistant(prompt, 'historian')}
+          onScriptLegend={jumpToScript}
           languageCode={languageCode}
         />
 
@@ -200,7 +214,7 @@ export default function App() {
           </div>
           <div className="flex items-center gap-6">
             <a href="#dribbling-lab" className="hover:text-[#1C1A17] transition-colors">
-              Dribbling Lab
+              Action Scripts
             </a>
             <a href="#legends" className="hover:text-[#1C1A17] transition-colors">
               Legends

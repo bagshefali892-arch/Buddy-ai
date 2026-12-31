@@ -6,6 +6,7 @@ import { voicePlayer } from '../utils/voicePlayer';
 
 interface LegendsArchiveProps {
   onAskHistorian: (prompt: string) => void;
+  onScriptLegend?: (legendName: string, signatureSkill: string) => void;
   languageCode: string;
 }
 
@@ -68,7 +69,11 @@ function ArchivalPlate({ legend, compact = false }: { legend: FootballLegend; co
   );
 }
 
-export function LegendsArchive({ onAskHistorian, languageCode }: LegendsArchiveProps) {
+export function LegendsArchive({
+  onAskHistorian,
+  onScriptLegend,
+  languageCode,
+}: LegendsArchiveProps) {
   const [selectedEra, setSelectedEra] = useState<(typeof ERAS)[number]>('All Eras');
   const [query, setQuery] = useState<string>('');
   const [activeLegend, setActiveLegend] = useState<FootballLegend | null>(null);
@@ -193,6 +198,15 @@ export function LegendsArchive({ onAskHistorian, languageCode }: LegendsArchiveP
               >
                 Read full dossier
               </button>
+              {onScriptLegend && (
+                <button
+                  type="button"
+                  onClick={() => onScriptLegend(leadLegend.name, leadLegend.signatureSkill)}
+                  className="px-4 py-2 text-sm font-medium rounded-lg border border-[#14532D] text-[#14532D] bg-white hover:bg-[#14532D]/[0.06] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Script signature move
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -505,6 +519,20 @@ export function LegendsArchive({ onAskHistorian, languageCode }: LegendsArchiveP
                         ? 'Stop audio'
                         : `Listen (${activeLang.nativeName})`}
                   </button>
+                  {onScriptLegend && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const name = activeLegend.name;
+                        const skill = activeLegend.signatureSkill;
+                        closeDossier();
+                        onScriptLegend(name, skill);
+                      }}
+                      className="px-4 py-2 text-sm font-medium rounded-lg border border-[#14532D] text-[#14532D] bg-white hover:bg-[#14532D]/[0.06] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Script move
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
