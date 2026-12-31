@@ -1,0 +1,8 @@
+{
+  "name": "Coach buddy",
+  "description": "An AI football coaching guide and historical archive for mastering dribbling techniques and honoring the lives and passing of football legends.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
